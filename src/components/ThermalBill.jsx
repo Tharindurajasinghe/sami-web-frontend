@@ -3,8 +3,14 @@
 // Uses a React class component as the main building block, with a
 // BillBuilder helper class that constructs the bill data model,
 // and a BillPrinter utility class that handles the print logic.
-import { Component } from 'react';
-
+import { Component, createRef } from 'react';
+import {
+  isNativeApp,
+  printNode,
+  getSavedPrinter,
+  savePrinter,
+  scanForPrinters,
+} from '../services/printerService';
 // ─────────────────────────────────────────────────────────────────────────────
 // BillBuilder  — OOP data builder class
 // Constructs a normalised bill model from either an Order or a CustomRequest.
@@ -197,6 +203,21 @@ class BillPrinter {
 // ─────────────────────────────────────────────────────────────────────────────
 export default class ThermalBill extends Component {
 
+  // ── NEW: state + refs used only for in-app Bluetooth printing ────────────
+  // (Ignored entirely in a normal browser — nothing here affects the website.)
+  state = {
+    showPicker: false,  // printer-selection overlay open?
+    scanning:   false,  // Bluetooth scan in progress?
+    devices:    [],     // discovered printers
+    printing:   false,  // print in progress?
+  };
+  previewRef   = createRef(); // the on-screen bill preview -> rendered to image
+  _scanCleanup = null;        // scan listener cleanup fn
+
+  componentWillUnmount() {
+    this.stopPrinterScan();
+  }
+
   // Build the bill model once from props
   getBill() {
     return new BillBuilder(this.props.data, this.props.type).build();
@@ -274,10 +295,76 @@ export default class ThermalBill extends Component {
   }
 
   // Trigger the print window
+  // UPDATED: branches on environment. In a browser (desktop or phone browser)
+  // it runs the EXACT original window.print() flow. Inside the app it prints
+  // directly to the saved Bluetooth printer (asking to pick one the first time).
   handlePrint = () => {
-    const bill      = this.getBill();
-    const printHtml = this.buildPrintHtml(bill);
-    new BillPrinter(printHtml).print();
+    // Browser (desktop / laptop / phone Chrome): original flow — unchanged
+    if (!isNativeApp()) {
+      const bill      = this.getBill();
+      const printHtml = this.buildPrintHtml(bill);
+      new BillPrinter(printHtml).print();
+      return;
+    }
+
+    // Inside the app: choose a printer first time, then print over Bluetooth
+    if (!getSavedPrinter()) {
+      this.startPrinterScan();
+      return;
+    }
+    this.printViaBluetooth();
+  };
+
+  // ── NEW: in-app Bluetooth print helpers ──────────────────────────────────
+
+  // Render the on-screen preview to an image and send it to the printer.
+  printViaBluetooth = async () => {
+    try {
+      this.setState({ printing: true });
+      await printNode(this.previewRef.current, {
+        widthPx: 576,      // use 384 for a 58mm printer
+        paperWidthMm: 72,  // use 48  for a 58mm printer
+      });
+    } catch (e) {
+      if (e.message === 'NO_PRINTER') { this.startPrinterScan(); return; }
+      alert('Print failed: ' + e.message);
+    } finally {
+      this.setState({ printing: false });
+    }
+  };
+
+  // Open the picker overlay and scan for nearby Bluetooth printers.
+  startPrinterScan = async () => {
+    this.setState({ showPicker: true, scanning: true, devices: [] });
+    try {
+      this._scanCleanup = await scanForPrinters({
+        onDevices: (list) => this.setState({ devices: list }),
+        onFinish:  () => this.setState({ scanning: false }),
+      });
+    } catch (e) {
+      this.setState({ scanning: false });
+      alert('Bluetooth scan failed: ' + e.message);
+    }
+  };
+
+  // User tapped a printer -> save it, close picker, then print.
+  selectPrinter = async (address) => {
+    savePrinter(address);
+    await this.stopPrinterScan();
+    this.setState({ showPicker: false });
+    this.printViaBluetooth();
+  };
+
+  stopPrinterScan = async () => {
+    if (this._scanCleanup) {
+      try { await this._scanCleanup(); } catch (_) {}
+      this._scanCleanup = null;
+    }
+  };
+
+  closePicker = async () => {
+    await this.stopPrinterScan();
+    this.setState({ showPicker: false, scanning: false });
   };
 
   // Escape HTML special chars to prevent XSS in print window
@@ -295,6 +382,7 @@ export default class ThermalBill extends Component {
     const bill = this.getBill();
 
     return (
+      <>
       <div
         className="fixed inset-0 z-50 flex items-center justify-center p-4"
         style={{ background: 'rgba(0,0,0,0.6)' }}
@@ -322,7 +410,7 @@ export default class ThermalBill extends Component {
 
           {/* Scrollable bill preview */}
           <div className="overflow-y-auto flex-1 p-4">
-            <div style={{
+            <div ref={this.previewRef} style={{
               fontFamily: "'Courier New', Courier, monospace",
               fontSize: 12,
               width: '100%',
@@ -405,6 +493,59 @@ export default class ThermalBill extends Component {
 
         </div>
       </div>
+
+      {/* ── NEW: printer-selection overlay (only appears inside the app) ──── */}
+      {this.state.showPicker && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4"
+             style={{ background: 'rgba(0,0,0,0.7)' }}
+             onClick={e => { if (e.target === e.currentTarget) this.closePicker(); }}>
+          <div className="bg-white rounded-2xl shadow-2xl w-full" style={{ maxWidth: 320 }}>
+            <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200">
+              <span className="font-bold text-gray-800">
+                {lang === 'si' ? 'මුද්‍රණ යන්ත්‍රය තෝරන්න' : 'Select Printer'}
+              </span>
+              <button onClick={this.closePicker}
+                className="text-gray-400 hover:text-gray-600 text-xl leading-none px-1">✕</button>
+            </div>
+            <div className="p-4">
+              {this.state.scanning && (
+                <p className="text-sm text-gray-500 mb-2">
+                  {lang === 'si' ? 'සොයමින්…' : 'Scanning nearby printers…'}
+                </p>
+              )}
+              {!this.state.scanning && this.state.devices.length === 0 && (
+                <p className="text-sm text-gray-500 mb-2">
+                  {lang === 'si'
+                    ? 'මුද්‍රණ යන්ත්‍රයක් හමු නොවීය. Bluetooth ක්‍රියාත්මකද සහ යන්ත්‍රය pair කර ඇත්දැයි පරීක්ෂා කරන්න.'
+                    : 'No printers found. Make sure the printer is on and paired in Android Bluetooth settings.'}
+                </p>
+              )}
+              <ul className="space-y-1">
+                {this.state.devices.map(d => (
+                  <li key={d.address}>
+                    <button onClick={() => this.selectPrinter(d.address)}
+                      className="w-full text-left px-3 py-2 rounded-lg border border-gray-200 hover:border-orange-500 transition-colors">
+                      <span className="font-medium">{d.name || 'Unknown device'}</span>
+                      <span className="block text-xs text-gray-500">{d.address}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── NEW: simple "Printing…" indicator ─────────────────────────────── */}
+      {this.state.printing && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center"
+             style={{ background: 'rgba(0,0,0,0.4)' }}>
+          <div className="bg-white rounded-xl px-5 py-3 shadow-xl text-sm font-semibold text-gray-700">
+            {lang === 'si' ? 'මුද්‍රණය වෙමින්…' : 'Printing…'}
+          </div>
+        </div>
+      )}
+      </>
     );
   }
 }

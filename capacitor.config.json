@@ -1,0 +1,9 @@
+{
+  "appId": "lk.tarsolutions.dcc.admin",
+  "appName": "DCC Admin",
+  "webDir": "dist",
+  "server": {
+    "url": "https://dissanayake-city-center.vercel.app/admin/login",
+    "androidScheme": "https"
+  }
+}
