@@ -9,6 +9,10 @@ const FALLBACK_TEXT    = '';
 const FALLBACK_LEFT    = '/seasonal/left.png';
 const FALLBACK_RIGHT   = '/seasonal/right.png';
 
+// Shop logo shown at the bottom-center of the banner (after all the text).
+// Put your logo file in the  public/  folder, e.g.  public/logo.png
+const LOGO_SRC = '/logo.jpg';
+
 export default function SeasonalBanner({ user, lang }) {
   const [text,       setText]       = useState(FALLBACK_TEXT);
   const [leftImage,  setLeftImage]  = useState(FALLBACK_LEFT);
@@ -121,6 +125,13 @@ export default function SeasonalBanner({ user, lang }) {
               <p className="seasonal-text seasonal-move text-yellow-100 text-lg md:text-xl font-semibold leading-relaxed">
                 {text}
               </p>
+            </div>
+
+            {/* Shop logo — centered, below all the text */}
+            <div className="mt-5 flex justify-center">
+              <img src={LOGO_SRC} alt="Dissanayaka City Center"
+                className="h-20 md:h-28 w-auto object-contain drop-shadow-lg"
+                onError={e => { e.target.style.display = 'none'; }}/>
             </div>
           </div>
 
